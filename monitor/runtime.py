@@ -65,6 +65,7 @@ def run_once(storage, collector, telegram, destination, *, clock=lambda: datetim
             # may still produce verified notifications inside that range.
             result.update(status="PARTIAL", reason="BOOKABLE_BOUNDARY_UNVERIFIED",
                           scope_mode="CUSTOM", range_status="COMPLETE",
+                          d1_commit_succeeded=True,
                           full_bookable_verified=False,
                           window_start=min(scan.observations)[0].isoformat(),
                           window_end=max(scan.observations)[0].isoformat())
@@ -124,9 +125,31 @@ def run_once(storage, collector, telegram, destination, *, clock=lambda: datetim
     finally:
         try:
             storage.call("release", credentials)
-        except StorageError:
+        except StorageError as error:
             # Lease expires server-side; no unsafe recovery mutation is attempted.
-            pass
+            # Preserve this failure for the CLI, including otherwise-safe CUSTOM.
+            result["storage_error"] = error.code
+
+
+def exit_code(report):
+    if (report.get("storage_error") or report.get("uncertain", 0) != 0
+            or report.get("unresolved_jobs", 0) != 0):
+        return 2
+    if report.get("status") in {"COMPLETE", "NOT_RUN"}:
+        return 0
+    verified_custom = (
+        report.get("status") == "PARTIAL"
+        and report.get("reason") == "BOOKABLE_BOUNDARY_UNVERIFIED"
+        and report.get("scope_mode") == "CUSTOM"
+        and report.get("range_status") == "COMPLETE"
+        and report.get("d1_commit_succeeded") is True
+        and report.get("full_bookable_verified") is False
+        and report.get("eligibility_status") == "COMPLETE"
+        and report.get("eligibility_incomplete_slots") == 0
+        and report.get("execution_allowed") is False
+        and report.get("auto_booking_allowed") is False
+    )
+    return 0 if verified_custom else 2
 
 
 def main():
@@ -149,7 +172,7 @@ def main():
                               notification_version=2,max_sends=128)
         # Only counters, fixed codes, and safety flags; no IDs or payloads.
         print(json.dumps(report, ensure_ascii=True))
-        return 0 if report["status"] in {"COMPLETE", "NOT_RUN"} else 2
+        return exit_code(report)
     except (StorageError, ScanError) as error:
         print(json.dumps({"status": "FAILED", "reason": error.code, "execution_allowed": False, "auto_booking_allowed": False}))
         return 2

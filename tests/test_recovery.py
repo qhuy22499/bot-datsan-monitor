@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+import io
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 import json
@@ -11,7 +13,8 @@ from monitor.shared.domain import JST, ScanError
 from monitor.shared.calendar import load_calendar
 from monitor.shared.telegram import MockTelegramAdapter
 from monitor.core import plan
-from monitor.runtime import run_once
+from monitor.runtime import run_once, main, exit_code
+from monitor.storage import StorageError
 from tests.support import scan, T0
 from tests import test_deployment as legacy
 
@@ -139,6 +142,84 @@ class BookingDiagnostics(unittest.TestCase):
         result=collect(page,'B',('',''),diagnostic=diagnostics.append)
         self.assertEqual(result['code'],'CREDENTIALS_MISSING');self.assertEqual(diagnostics,[])
         page.goto.assert_not_called()
+
+
+def healthy():
+    return dict(status='PARTIAL',reason='BOOKABLE_BOUNDARY_UNVERIFIED',scope_mode='CUSTOM',
+                range_status='COMPLETE',full_bookable_verified=False,d1_commit_succeeded=True,
+                eligibility_status='COMPLETE',eligibility_incomplete_slots=0,uncertain=0,
+                execution_allowed=False,auto_booking_allowed=False)
+
+
+class CustomExit(unittest.TestCase):
+    def invoke(self,report=None,error=None):
+        out=io.StringIO()
+        with patch('sys.argv',['monitor','--dry-run']),patch('monitor.dry_run.run',return_value=report,side_effect=error),redirect_stdout(out):
+            code=main()
+        return code,json.loads(out.getvalue())
+
+    def test_safe_custom_cli_succeeds_without_relabelling_partial(self):
+        report=healthy();code,printed=self.invoke(report)
+        self.assertEqual(code,0);self.assertEqual(printed,report)
+
+    def test_partial_with_any_other_problem_still_exits_two(self):
+        changes=[{'reason':reason} for reason in ['TIMEOUT','SOURCE_INCOMPLETE','STORAGE_UNAVAILABLE','UNCERTAIN','TELEGRAM_REJECTED']]
+        changes += [dict(status='FAILED'),dict(range_status='PARTIAL'),dict(scope_mode='ALL_BOOKABLE'),
+                    dict(full_bookable_verified=True),dict(d1_commit_succeeded=False),
+                    dict(eligibility_status='DATA_INCOMPLETE'),dict(eligibility_incomplete_slots=1),
+                    dict(unresolved_jobs=1),dict(uncertain=1),dict(storage_error='STORAGE_UNAVAILABLE')]
+        for change in changes:
+            with self.subTest(change=change):self.assertEqual(self.invoke({**healthy(),**change})[0],2)
+        missing=healthy();missing.pop('d1_commit_succeeded')
+        self.assertEqual(self.invoke(missing)[0],2)
+
+    def test_real_scan_or_storage_exceptions_keep_exit_two(self):
+        for error in [ScanError('TIMEOUT'),ScanError('SOURCE_INCOMPLETE'),StorageError()]:
+            with self.subTest(error=error.code):
+                code,report=self.invoke(error=error)
+                self.assertEqual(code,2);self.assertEqual(report['status'],'FAILED')
+                self.assertEqual(report['reason'],error.code)
+
+    def run_custom(self,*,commit_error=False,release_error=False,jobs=()):
+        at=datetime(2026,11,30,8,tzinfo=JST)
+        fixture=replace(scan(at-timedelta(seconds=2),days=31),scope_mode='CUSTOM',boundary_source=VERIFIED_SUBSET)
+        storage=Mock();snapshots=0
+        def call(command,payload):
+            nonlocal snapshots
+            if command=='acquire':return {'owner':'fixture','fence':1}
+            if command=='snapshot':
+                snapshots+=1
+                return {'source':{'last_scan':None},'jobs':[] if snapshots==1 else list(jobs)}
+            if command=='commit' and commit_error:raise StorageError()
+            if command=='release' and release_error:raise StorageError()
+            return {'ok':True}
+        storage.call.side_effect=call
+        with patch('monitor.runtime.plan',return_value={'scan':{'id':'fixture-scan'}}):
+            report=run_once(storage,lambda **_:fixture,MockTelegramAdapter(),'-1001',clock=lambda:at,
+                            notification_version=2,max_sends=0)
+        return report,storage
+
+    def test_commit_marker_only_after_successful_storage_commit(self):
+        report,storage=self.run_custom()
+        self.assertTrue(report['d1_commit_succeeded']);self.assertEqual(exit_code(report),0)
+        self.assertIn('commit',[c.args[0] for c in storage.call.call_args_list])
+        with self.assertRaises(StorageError):self.run_custom(commit_error=True)
+
+    def test_release_storage_failure_prevents_success(self):
+        report,_=self.run_custom(release_error=True)
+        self.assertEqual(report['storage_error'],'STORAGE_UNAVAILABLE')
+        self.assertEqual(report['reason'],'BOOKABLE_BOUNDARY_UNVERIFIED')
+        self.assertEqual(exit_code(report),2)
+
+    def test_persistent_unresolved_jobs_prevent_custom_success(self):
+        for state in ['PENDING','FAILED','IN_FLIGHT','UNCERTAIN']:
+            with self.subTest(state=state):
+                report,_=self.run_custom(jobs=[{'kind':'SEND','status':state}])
+                self.assertEqual(exit_code(report),2)
+
+    def test_normal_success_and_not_run_preserved(self):
+        for status in ['COMPLETE','NOT_RUN']:
+            self.assertEqual(self.invoke(dict(status=status))[0],0)
 
 
 if __name__=='__main__':unittest.main()
