@@ -47,7 +47,7 @@ jobs:
       - name: Cron trigger contract (offline, no dispatch)
         run: node --test cron/test/*.test.mjs
       - if: ${{ !inputs.weekly_only }}
-        run: python -m unittest tests.test_deployment tests.test_notification_v2 tests.test_collector_dom tests.test_release_safety tests.test_bookings tests.test_weekly_runtime -v
+        run: python -m unittest tests.test_deployment tests.test_notification_v2 tests.test_collector_dom tests.test_release_safety tests.test_bookings tests.test_weekly_runtime tests.test_recovery -v
       - run: node --test sheets/test/*.test.mjs
       - name: Weekly actual SQLite Durable Object and D1 (offline network)
         run: node --test --test-timeout=120000 sheets/workerd/weekly.test.mjs

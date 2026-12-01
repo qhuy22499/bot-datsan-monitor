@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 from .shared.domain import JST, FACILITY, ScanError, availability_rows
-from .shared.scope import MonitoringScope
+from .scope import resolve_public_scope
 from .shared.collector import ORIGIN, collect_scope_pages
 
 
@@ -17,7 +17,7 @@ class PublicCollector:
         if os.environ.get("DEBUG") or os.environ.get("PWDEBUG"):
             raise ScanError("READ_ERROR")
         try:
-            scope = MonitoringScope().resolve(anchor=started_at.astimezone(JST).date())
+            scope = resolve_public_scope(anchor=started_at.astimezone(JST).date())
         except Exception:
             raise ScanError("BOOKABLE_BOUNDARY_UNVERIFIED") from None
         from playwright.sync_api import sync_playwright

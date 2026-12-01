@@ -12,6 +12,7 @@ from .shared.calendar import load_calendar
 from .shared.telegram import TelegramBotAdapter, TelegramDeliveryError, chat_id
 from .core import plan, key
 from .storage import D1Storage, StorageError
+from .scope import VERIFIED_SUBSET
 
 
 def run_once(storage, collector, telegram, destination, *, clock=lambda: datetime.now(JST), baseline_mode="QUIET", max_sends=2, notification_version=1):
@@ -57,6 +58,16 @@ def run_once(storage, collector, telegram, destination, *, clock=lambda: datetim
         result.update(status="PARTIAL" if incomplete else "COMPLETE", days=scan.days_read, cells=scan.slots_read,
                       eligibility_status="DATA_INCOMPLETE" if incomplete else "COMPLETE",
                       eligibility_incomplete_slots=incomplete)
+        if scan.boundary_source == VERIFIED_SUBSET:
+            # D1 COMPLETE certifies exactly scan.window_start..window_end, never
+            # an inferred full month. Expose the unverified outer boundary in
+            # the operational result; COMPLETE within a declared CUSTOM range
+            # may still produce verified notifications inside that range.
+            result.update(status="PARTIAL", reason="BOOKABLE_BOUNDARY_UNVERIFIED",
+                          scope_mode="CUSTOM", range_status="COMPLETE",
+                          full_bookable_verified=False,
+                          window_start=min(scan.observations)[0].isoformat(),
+                          window_end=max(scan.observations)[0].isoformat())
         # Reload committed state; do not dispatch hypothetical client-only jobs.
         committed = storage.call("snapshot", credentials)
         if any(j["status"] == "UNCERTAIN" for j in committed["jobs"]):

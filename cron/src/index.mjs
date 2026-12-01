@@ -12,10 +12,14 @@ export async function dispatchScheduled(controller, env, {
 } = {}) {
   // A failed/ambiguous GitHub POST must not be retried blindly by the platform.
   controller.noRetry?.();
-  const now = clock(), at = controller.scheduledTime;
+  const now = clock(), eventTime = controller.scheduledTime;
   const booking=controller.cron===BOOKING_CRON;
-  if (!validTime(now) || !validTime(at) || at > now || (!booking && controller.cron !== CRON))
+  if (!validTime(now) || !validTime(eventTime) || eventTime > now || (!booking && controller.cron !== CRON))
     return {status: 'FAILED', reason: 'INVALID_SCHEDULE_EVENT'};
+  // Real platform events have included seconds/milliseconds (e.g. 08:30:05).
+  // Sign the scheduled minute, so Monday provenance uses a stable exact 08:30
+  // identity. Keep the raw hour/minute checks and never shift another minute.
+  const at = booking ? Math.floor(eventTime / 60000) * 60000 : eventTime;
   if (jstHour(now) < 7 || jstHour(at) < 7)
     return {status: 'SKIPPED', reason: 'OUTSIDE_VERIFIED_OPERATING_HOURS'};
   const minute = new Date(at).getUTCMinutes();

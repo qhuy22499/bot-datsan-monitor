@@ -76,11 +76,11 @@ def main():
                     permit=storage.call('booking_begin',{**fence,'run_id':run,'group':group,'started_at':stamp()})
                     if not permit['accepted']:
                         report['groups'][group]={'status':'NOT_RETRIED','code':'ATTEMPT_ALREADY_RECORDED'};continue
-                    ctx=None
+                    ctx=None;diagnostics=[]
                     try:
                         ctx=browser.new_context(timezone_id='Asia/Tokyo',accept_downloads=False,service_workers='block')
                         ctx.set_default_timeout(30000);ctx.set_default_navigation_timeout(30000)
-                        read=collect(ctx.new_page(),group,credentials_from_env(group))
+                        read=collect(ctx.new_page(),group,credentials_from_env(group),diagnostic=diagnostics.append)
                     except Exception:read=result(group,code='READ_ERROR')
                     finally:
                         if ctx is not None:
@@ -89,6 +89,7 @@ def main():
                     storage.call('booking_result',{**fence,'run_id':run,'group':group,'result':read})
                     report['groups'][group]={'status':read['status'],'code':read['code'],'bookings':len(read['rows']),
                         'source_count':read['source_count'],'pages':read['pages'],'display_name_verified':read['display_name'] is not None}
+                    if diagnostics:report['groups'][group]['diagnostics']=diagnostics
             finally:browser.close()
     finally:storage.call('booking_release',fence)
     # D1 results are already durable. Failure below NEVER causes relogin/replay.

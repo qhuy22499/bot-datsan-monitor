@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from .login import (LoginAttempt, check_debug_settings, open_login_page,
@@ -118,31 +119,42 @@ def read_pages(page, group):
     if isinstance(name,str) and 0<len(name)<=200 and not any(ord(c)<32 for c in name):out['display_name']=name
     return out
 
-def collect(page, group, credentials):
+def collect(page, group, credentials, *, diagnostic=None):
     check_debug_settings()
     username,password=credentials
     if not username or not password:return result(group,code='CREDENTIALS_MISSING')
+    phase='OPEN_LOGIN_PAGE';began=time.monotonic()
     try:
         open_login_page(page);before=read_evidence(page)
+        phase='CHECK_LOGIN_DOM'
         def valid(e):
             return e['trusted_origin'] and e['id_field_visible'] and e['password_field_visible'] and not any(e[k] for k in ['logout_control_visible','verification_prompt_visible','error_region_visible'])
         if before['verification_prompt_visible']:return result(group,code='MANUAL_ACTION_REQUIRED')
         if not valid(before):return result(group,code='LOGIN_SAFETY_CHECK_FAILED')
+        phase='FILL_LOGIN_FORM'
         page.get_by_label('登録番号(ID)（半角）：',exact=True).fill(username)
         page.get_by_label('パスワード（半角）：',exact=True).fill(password)
         username=password=''
         if not valid(read_evidence(page)):return result(group,code='LOGIN_SAFETY_CHECK_FAILED')
         attempt=LoginAttempt()
+        phase='SUBMIT_LOGIN'
         try:attempt.submit_once(page.get_by_role('link',name='ログイン',exact=True))
         except Exception:pass  # Submission may have reached server. Never resubmit.
+        phase='VERIFY_LOGIN'
         after=wait_for_evidence(page,before)
         if after['verification_prompt_visible']:return result(group,code='MANUAL_ACTION_REQUIRED')
         if after['error_region_visible']:return result(group,code='LOGIN_FAILED')
         if (not after['trusted_origin'] or not after['logout_control_visible'] or after['id_field_visible']
             or after['password_field_visible']):return result(group,code='LOGIN_UNVERIFIED')
+        phase='READ_RESERVATIONS'
         return read_pages(page,group)
-    except Exception:
+    except Exception as error:
         # Playwright exceptions can contain the submitted password. Never emit.
+        from playwright.sync_api import TimeoutError as PWTimeout, Error as PWError
+        if diagnostic is not None:
+            diagnostic({'phase':phase,'exception_kind':'TIMEOUT' if isinstance(error,PWTimeout)
+                        else 'PLAYWRIGHT_ERROR' if isinstance(error,PWError) else 'READ_ERROR',
+                        'elapsed_ms':round((time.monotonic()-began)*1000)})
         return result(group,code='WEBSITE_OR_READ_ERROR')
 
 def credentials_from_env(group):
